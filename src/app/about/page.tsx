@@ -10,8 +10,9 @@ export default function AboutPage() {
       <h1>Human-reviewed biodiversity reporting</h1>
       <p>
         FloraLink helps AI agents research and stage ecological sightings, but
-        the agent cannot submit them. A human must review the draft, attach an
-        evidence photo, and click confirm.
+        the agent cannot submit them. A person reviews the draft, can attach
+        an evidence photo, and must confirm it before anything is saved. Try
+        the agent demo on the map page to watch the tools run.
       </p>
       <h2>Scientific context, not a diagnosis</h2>
       <p>

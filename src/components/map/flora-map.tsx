@@ -1,7 +1,7 @@
 "use client";
 
 import L from "leaflet";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MapContainer,
   Marker,
@@ -16,18 +16,20 @@ import {
   toQueryableViewport,
   type PublicReport,
 } from "@/features/reports/public-reports";
+import { AgentDemoPanel } from "@/components/demo/agent-demo";
 import { StagedLocationLayer } from "@/components/map/staged-location-layer";
+import {
+  countReportsByUrgency,
+  filterReportsByUrgency,
+  humanizeStatus,
+  URGENCY_ORDER,
+  urgencyMarkerSvg,
+  urgencyStyles,
+  type Urgency,
+} from "@/features/reports/report-styles";
 import { StagedReportCard } from "@/components/reports/staged-report-card";
 import { SubmissionReceiptCard } from "@/components/reports/submission-receipt-card";
 import type { SubmissionReceipt } from "@/features/reports/submission-contracts";
-
-delete (L.Icon.Default.prototype as L.Icon.Default & { _getIconUrl?: unknown })
-  ._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconUrl: "/leaflet/marker-icon.png",
-  iconRetinaUrl: "/leaflet/marker-icon-2x.png",
-  shadowUrl: "/leaflet/marker-shadow.png",
-});
 
 const defaultLatitude = Number(
   process.env.NEXT_PUBLIC_MAP_DEFAULT_LAT ?? "42.3601",
@@ -41,6 +43,62 @@ const tileUrl =
   "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const tileAttribution =
   process.env.NEXT_PUBLIC_MAP_ATTRIBUTION ?? "&copy; OpenStreetMap contributors";
+
+const markerIcons = Object.fromEntries(
+  URGENCY_ORDER.map((urgency) => [
+    urgency,
+    L.divIcon({
+      className: "urgency-marker",
+      html: urgencyMarkerSvg(urgency, 26),
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+      popupAnchor: [0, -12],
+    }),
+  ]),
+) as Record<Urgency, L.DivIcon>;
+
+function ReportPopup({ report }: { report: PublicReport }) {
+  const style = urgencyStyles[report.urgency];
+  return (
+    <Popup>
+      <div className="report-popup">
+        <strong>{report.displayTaxonName}</strong>
+        {report.isDemo ? <span className="sample-badge">Sample sighting</span> : null}
+        <span className="popup-status" style={{ color: style.color }}>
+          {style.label} urgency · {humanizeStatus(report.ecologicalStatus)}
+        </span>
+        <span>Observed {new Date(report.observedAt).toLocaleDateString()}</span>
+        <span>{report.locationPrecisionLabel}</span>
+      </div>
+    </Popup>
+  );
+}
+
+function MapLegend() {
+  return (
+    <div className="map-legend" aria-label="Map legend">
+      <p className="map-legend-title">Urgency</p>
+      <ul>
+        {URGENCY_ORDER.map((urgency) => (
+          <li key={urgency}>
+            <span
+              className="legend-swatch"
+              dangerouslySetInnerHTML={{ __html: urgencyMarkerSvg(urgency, 16) }}
+            />
+            <span>
+              <strong>{urgencyStyles[urgency].label}</strong>{" "}
+              <span className="legend-description">{urgencyStyles[urgency].description}</span>
+            </span>
+          </li>
+        ))}
+        <li>
+          <span className="legend-swatch legend-area" aria-hidden="true" />
+          <span className="legend-description">Shaded box = approximate area</span>
+        </li>
+      </ul>
+    </div>
+  );
+}
 
 type ReportsEnvelope =
   | { ok: true; data: PublicReport[]; requestId: string }
@@ -162,6 +220,23 @@ export default function FloraMap() {
   const [reloadToken, setReloadToken] = useState(0);
   const [selectedReport, setSelectedReport] = useState<PublicReport | null>(null);
   const [feedExpanded, setFeedExpanded] = useState(false);
+  const [visibleUrgencies, setVisibleUrgencies] = useState<ReadonlySet<Urgency>>(
+    () => new Set(URGENCY_ORDER),
+  );
+  const visibleReports = useMemo(
+    () => filterReportsByUrgency(reports, visibleUrgencies),
+    [reports, visibleUrgencies],
+  );
+  const urgencyCounts = useMemo(() => countReportsByUrgency(reports), [reports]);
+
+  function toggleUrgency(urgency: Urgency) {
+    setVisibleUrgencies((current) => {
+      const next = new Set(current);
+      if (next.has(urgency)) next.delete(urgency);
+      else next.add(urgency);
+      return next;
+    });
+  }
 
   const handleSubmitted = useCallback((nextReceipt: SubmissionReceipt) => {
     setReceipt(nextReceipt);
@@ -189,17 +264,16 @@ export default function FloraMap() {
           />
           <SelectedReportController report={selectedReport} />
           <StagedLocationLayer />
-          {reports.map((report) =>
+          {visibleReports.map((report) =>
             report.location.mode === "point" ? (
               <Marker
                 key={report.id}
                 position={[report.location.latitude, report.location.longitude]}
+                icon={markerIcons[report.urgency]}
+                title={`${report.displayTaxonName}, ${urgencyStyles[report.urgency].label} urgency`}
+                alt={`${report.displayTaxonName}, ${urgencyStyles[report.urgency].label} urgency`}
               >
-                <Popup>
-                  <strong>{report.displayTaxonName}</strong>
-                  <br />
-                  {report.locationPrecisionLabel}
-                </Popup>
+                <ReportPopup report={report} />
               </Marker>
             ) : (
               <Rectangle
@@ -208,11 +282,21 @@ export default function FloraMap() {
                   [report.location.south, report.location.west],
                   [report.location.north, report.location.east],
                 ]}
-                pathOptions={{ color: "#2f6f4e", weight: 2, fillOpacity: 0.18 }}
-              />
+                pathOptions={{
+                  color: urgencyStyles[report.urgency].color,
+                  fillColor: urgencyStyles[report.urgency].fill,
+                  weight: 2,
+                  fillOpacity: 0.2,
+                  dashArray: report.urgency === "unknown" ? "6 4" : undefined,
+                }}
+              >
+                <ReportPopup report={report} />
+              </Rectangle>
             ),
           )}
         </MapContainer>
+        <MapLegend />
+        <AgentDemoPanel />
       </section>
 
       <aside className="feed-panel" aria-labelledby="feed-heading" aria-busy={isLoading}>
@@ -225,8 +309,30 @@ export default function FloraMap() {
             <h2 id="feed-heading">Public sightings</h2>
           </div>
           <span className="result-count" aria-live="polite">
-            {isLoading ? "Loading…" : `${reports.length} shown`}
+            {isLoading
+              ? "Loading…"
+              : visibleReports.length === reports.length
+                ? `${reports.length} shown`
+                : `${visibleReports.length} of ${reports.length} shown`}
           </span>
+        </div>
+        <div className="filter-chips" role="group" aria-label="Filter sightings by urgency">
+          {URGENCY_ORDER.map((urgency) => (
+            <button
+              key={urgency}
+              type="button"
+              className="filter-chip"
+              aria-pressed={visibleUrgencies.has(urgency)}
+              onClick={() => toggleUrgency(urgency)}
+            >
+              <span
+                className="legend-swatch"
+                dangerouslySetInnerHTML={{ __html: urgencyMarkerSvg(urgency, 14) }}
+              />
+              {urgencyStyles[urgency].label}
+              <span className="chip-count">{urgencyCounts[urgency]}</span>
+            </button>
+          ))}
         </div>
         <button
           type="button"
@@ -255,8 +361,13 @@ export default function FloraMap() {
               another area.
             </p>
           ) : null}
+          {!isLoading && !error && reports.length > 0 && visibleReports.length === 0 ? (
+            <p className="feed-message">
+              All sightings in this area are hidden by the urgency filters.
+            </p>
+          ) : null}
           <ol className="report-list">
-            {reports.map((report) => {
+            {visibleReports.map((report) => {
               const precision = report.locationPrecisionLabel;
               const date = new Date(report.observedAt).toLocaleDateString();
               const selected = selectedReport?.id === report.id;
@@ -266,11 +377,20 @@ export default function FloraMap() {
                     type="button"
                     className="report-list-button"
                     aria-pressed={selected}
-                    aria-label={`Show ${report.displayTaxonName}, ${report.ecologicalStatus.replaceAll("_", " ")}, observed ${date}, ${precision}, on the map`}
+                    aria-label={`Show ${report.isDemo ? "sample sighting " : ""}${report.displayTaxonName}, ${urgencyStyles[report.urgency].label} urgency, ${humanizeStatus(report.ecologicalStatus)}, observed ${date}, ${precision}, on the map`}
                     onClick={() => setSelectedReport(report)}
                   >
-                    <span className="report-name">{report.displayTaxonName}</span>
-                    <span>{report.ecologicalStatus.replaceAll("_", " ")}</span>
+                    <span className="report-name">
+                      <span
+                        className="legend-swatch"
+                        dangerouslySetInnerHTML={{ __html: urgencyMarkerSvg(report.urgency, 14) }}
+                      />
+                      {report.displayTaxonName}
+                      {report.isDemo ? <span className="sample-badge">Sample</span> : null}
+                    </span>
+                    <span>
+                      {urgencyStyles[report.urgency].label} · {humanizeStatus(report.ecologicalStatus)}
+                    </span>
                     <span>{date} · {precision}</span>
                   </button>
                 </li>

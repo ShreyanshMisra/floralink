@@ -12,12 +12,24 @@ import {
 } from "@/features/geolocation/get-device-position";
 import { deleteStagedMedia } from "@/features/media/storage";
 import { canConfirmSighting } from "@/features/reports/confirmation";
-import { getDraftValidationSummary } from "@/features/reports/report-contracts";
-import { useReportDraftStore } from "@/features/reports/report-draft-store";
+import {
+  EVIDENCE_SUMMARY_MAX_LENGTH,
+  getDraftValidationSummary,
+  NOTES_MAX_LENGTH,
+} from "@/features/reports/report-contracts";
+import {
+  reportDraftStore,
+  useReportDraftStore,
+} from "@/features/reports/report-draft-store";
 import {
   submissionReceiptSchema,
   type SubmissionReceipt,
 } from "@/features/reports/submission-contracts";
+import type { TaxonCandidate } from "@/features/taxonomy/contracts";
+import {
+  requestRegionalVerification,
+  VerificationRequestError,
+} from "@/features/verification/request-verification";
 
 function toLocalDateTime(value: string) {
   const date = new Date(value);
@@ -28,6 +40,17 @@ function toLocalDateTime(value: string) {
 function humanize(value: string) {
   return value.replaceAll("_", " ");
 }
+
+/** Joins only the IDs of descriptions that are currently rendered. */
+function describedBy(...ids: Array<string | false | null | undefined>) {
+  const present = ids.filter((id): id is string => Boolean(id));
+  return present.length > 0 ? present.join(" ") : undefined;
+}
+
+type VerificationStatus =
+  | { status: "idle" }
+  | { status: "loading"; taxonId: string }
+  | { status: "error"; taxonId: string; message: string };
 
 export function DraftAnnouncement() {
   const announcement = useReportDraftStore((state) => state.announcement);
@@ -71,10 +94,26 @@ export function StagedReportCard({
     stageId: string;
     message: string;
   } | null>(null);
+  const [verification, setVerification] = useState<VerificationStatus>({ status: "idle" });
+  const verificationRequestRef = useRef<AbortController | null>(null);
   const stageId = draft?.stageId;
   const dialogRef = useRef<HTMLElement>(null);
   const handleClose = useCallback(() => closeReview(), [closeReview]);
-  useFocusTrap(dialogRef, handleClose, Boolean(draft && reviewOpen));
+  const editingLocation = locationEditMode !== "idle";
+  // While a person is picking a location the map must stay reachable, so the
+  // dialog stops trapping focus (and collapses to a banner on small screens).
+  useFocusTrap(dialogRef, handleClose, Boolean(draft && reviewOpen && !editingLocation));
+
+  useEffect(() => {
+    if (!editingLocation) return;
+    function cancelOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setLocationEditMode("idle");
+    }
+    document.addEventListener("keydown", cancelOnEscape);
+    return () => document.removeEventListener("keydown", cancelOnEscape);
+  }, [editingLocation, setLocationEditMode]);
+
+  useEffect(() => () => verificationRequestRef.current?.abort(), []);
 
   useEffect(() => {
     if (!stageId || !reviewOpen) return;
@@ -92,7 +131,47 @@ export function StagedReportCard({
   if (!draft || !reviewOpen) return null;
   const activeDraft = draft;
 
+  async function checkRegionalStatus(taxon: TaxonCandidate) {
+    verificationRequestRef.current?.abort();
+    const controller = new AbortController();
+    verificationRequestRef.current = controller;
+    const requestedStageId = activeDraft.stageId;
+    setVerification({ status: "loading", taxonId: taxon.inaturalistTaxonId });
+    try {
+      const current = reportDraftStore.getState().draft ?? activeDraft;
+      const result = await requestRegionalVerification(taxon, current, controller.signal);
+      const latest = reportDraftStore.getState().draft;
+      // Apply only if the person has not switched species or drafts meanwhile.
+      if (
+        latest?.stageId === requestedStageId &&
+        latest.taxon?.inaturalistTaxonId === taxon.inaturalistTaxonId
+      ) {
+        editFromHuman({ verification: result });
+      }
+      setVerification({ status: "idle" });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setVerification({
+        status: "error",
+        taxonId: taxon.inaturalistTaxonId,
+        message:
+          error instanceof VerificationRequestError
+            ? error.message
+            : "The regional status check failed.",
+      });
+    }
+  }
+
   const validationIssues = getDraftValidationSummary(draft);
+  const verificationPending =
+    verification.status === "loading" &&
+    verification.taxonId === draft.taxon?.inaturalistTaxonId;
+  const verificationError =
+    verification.status === "error" &&
+    verification.taxonId === draft.taxon?.inaturalistTaxonId
+      ? verification.message
+      : null;
+  const showSubmissionError = submissionError?.stageId === draft.stageId;
   const statusSource = draft.verification?.sources.find(
     (source) => source.kind === "regional_status",
   );
@@ -197,10 +276,25 @@ export function StagedReportCard({
       ref={dialogRef}
       className="staged-card"
       role="dialog"
-      aria-modal="true"
+      aria-modal={!editingLocation}
       aria-labelledby="staged-card-heading"
+      data-location-editing={editingLocation}
       tabIndex={-1}
     >
+      {editingLocation ? (
+        <div className="location-edit-banner" role="status">
+          <span>
+            {locationEditMode === "pin"
+              ? "Tap the map to drop a pin."
+              : locationEditAnchor
+                ? "Tap the opposite corner of the area."
+                : "Tap the first corner of the area."}
+          </span>
+          <button type="button" onClick={() => setLocationEditMode("idle")}>
+            Cancel
+          </button>
+        </div>
+      ) : null}
       <div className="staged-card-header">
         <div>
           <p className="eyebrow">
@@ -227,16 +321,18 @@ export function StagedReportCard({
         <TaxonSearchField
           value={draft.rawTaxonGuess}
           location={draft.location}
+          selectedName={draft.taxon ? draft.taxon.commonName ?? draft.taxon.scientificName : null}
           onChange={(rawTaxonGuess) =>
             editFromHuman({ rawTaxonGuess, taxon: null, verification: null })
           }
-          onSelect={(taxon) =>
+          onSelect={(taxon) => {
             editFromHuman({
               rawTaxonGuess: taxon.commonName ?? taxon.scientificName,
               taxon,
               verification: null,
-            })
-          }
+            });
+            void checkRegionalStatus(taxon);
+          }}
         />
         {draft.taxon ? (
           <div className="identity-summary">
@@ -250,7 +346,11 @@ export function StagedReportCard({
             <button
               type="button"
               className="text-button"
-              onClick={() => editFromHuman({ taxon: null })}
+              onClick={() => {
+                verificationRequestRef.current?.abort();
+                setVerification({ status: "idle" });
+                editFromHuman({ taxon: null, verification: null });
+              }}
             >
               Clear selected match
             </button>
@@ -307,16 +407,33 @@ export function StagedReportCard({
               Remove verification
             </button>
           </>
+        ) : verificationPending ? (
+          <p className="field-note" role="status">
+            Checking Massachusetts authority records and nearby observations…
+          </p>
         ) : (
           <>
             <div className="status-badges">
               <span>unknown</span>
               <span>unknown urgency</span>
             </div>
-            <p className="warning-note">
-              Regional status is unknown. You can still submit this sighting
-              after reviewing the required fields.
-            </p>
+            {verificationError ? (
+              <p className="warning-note" role="alert">{verificationError}</p>
+            ) : (
+              <p className="warning-note">
+                {draft.taxon
+                  ? "Regional status has not been checked for this species yet."
+                  : "Select a species match to check its regional status. You can still submit an unverified sighting after reviewing the required fields."}
+              </p>
+            )}
+            {draft.taxon ? (
+              <button
+                type="button"
+                onClick={() => draft.taxon && void checkRegionalStatus(draft.taxon)}
+              >
+                {verificationError ? "Retry regional status check" : "Check regional status"}
+              </button>
+            ) : null}
           </>
         )}
       </section>
@@ -358,25 +475,35 @@ export function StagedReportCard({
         <label>
           Notes
           <textarea
-            maxLength={2000}
-            aria-describedby="notes-help"
+            maxLength={NOTES_MAX_LENGTH}
+            aria-describedby="notes-help notes-count"
             value={draft.notes}
             onChange={(event) => editFromHuman({ notes: event.target.value })}
           />
         </label>
-        <p id="notes-help" className="field-note">Optional field notes. Do not include sensitive personal information.</p>
+        <p id="notes-help" className="field-note">
+          Optional field notes. Do not include sensitive personal information.{" "}
+          <span id="notes-count" className="char-count">
+            {draft.notes.length}/{NOTES_MAX_LENGTH}
+          </span>
+        </p>
         <label>
           Evidence summary
           <textarea
-            maxLength={2000}
-            aria-describedby="evidence-summary-help"
+            maxLength={EVIDENCE_SUMMARY_MAX_LENGTH}
+            aria-describedby="evidence-summary-help evidence-summary-count"
             value={draft.agentEvidenceSummary ?? ""}
             onChange={(event) =>
               editFromHuman({ agentEvidenceSummary: event.target.value || null })
             }
           />
         </label>
-        <p id="evidence-summary-help" className="field-note">Optional visible-trait summary. This is not a photo upload.</p>
+        <p id="evidence-summary-help" className="field-note">
+          Optional visible-trait summary. This is not a photo upload.{" "}
+          <span id="evidence-summary-count" className="char-count">
+            {(draft.agentEvidenceSummary ?? "").length}/{EVIDENCE_SUMMARY_MAX_LENGTH}
+          </span>
+        </p>
       </fieldset>
 
       <section className="review-section" aria-labelledby="location-heading">
@@ -417,14 +544,19 @@ export function StagedReportCard({
             Draw approximate area
           </button>
         </div>
-        {locationEditMode !== "idle" ? (
-          <p className="map-instruction" role="status">
-            {locationEditMode === "pin"
-              ? "Select the sighting location on the map."
-              : locationEditAnchor
-                ? "Select the opposite corner of the approximate area."
-                : "Select the first corner of the approximate area."}
-          </p>
+        {editingLocation ? (
+          <div className="map-instruction">
+            <span>
+              {locationEditMode === "pin"
+                ? "Select the sighting location on the map."
+                : locationEditAnchor
+                  ? "Select the opposite corner of the approximate area."
+                  : "Select the first corner of the approximate area."}
+            </span>
+            <button type="button" className="text-button" onClick={() => setLocationEditMode("idle")}>
+              Cancel
+            </button>
+          </div>
         ) : null}
         {locationError ? <p id="location-error" className="warning-note" role="alert">{locationError} Choose a manual map option or try again.</p> : null}
       </section>
@@ -471,14 +603,18 @@ export function StagedReportCard({
         <p id="confirmation-help" className="field-note">Submission is durable and can only happen after this human acknowledgement.</p>
         {!authReady && !authError ? <p className="field-note" role="status">Preparing a secure contribution session…</p> : null}
         {authError ? <p id="auth-error" className="warning-note" role="alert">{authError} Close the review and try “Report manually” again.</p> : null}
-        {submissionError?.stageId === draft.stageId ? (
+        {showSubmissionError ? (
           <p id="submission-error" className="warning-note" role="alert">{submissionError.message} Review the fields and try again.</p>
         ) : null}
         <div className="draft-action-buttons">
           <button
             type="button"
             className="confirm-button"
-            aria-describedby="confirmation-help submission-error auth-error"
+            aria-describedby={describedBy(
+              "confirmation-help",
+              showSubmissionError && "submission-error",
+              authError && "auth-error",
+            )}
             disabled={!confirmEnabled || isDiscarding}
             onClick={() => void submitReport()}
           >

@@ -84,6 +84,17 @@ export async function POST(request: NextRequest) {
     idempotency_key: idempotencyKey,
   });
   if (error) {
+    if (error.code === "FL429") {
+      return failure(requestId, 429, "RATE_LIMITED", "Too many submissions. Wait a few minutes and try again.", true);
+    }
+    if (error.message?.includes("Verification does not match")) {
+      return failure(
+        requestId,
+        400,
+        "VERIFICATION_MISMATCH",
+        "The regional status check belongs to a different species. Re-check the selected species and try again.",
+      );
+    }
     const ownershipFailure = error.code === "42501";
     return failure(
       requestId,

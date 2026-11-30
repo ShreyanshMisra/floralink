@@ -95,6 +95,7 @@ const rawViewportRowSchema = z.object({
   observed_at: z.string().datetime({ offset: true }),
   has_thumbnail: z.boolean(),
   created_at: z.string().datetime({ offset: true }),
+  is_demo: z.boolean().default(false),
 });
 
 export type ViewportBounds = z.infer<typeof viewportBoundsSchema>;
@@ -117,6 +118,8 @@ export type PublicReport = {
   observedAt: string;
   hasThumbnail: boolean;
   createdAt: string;
+  /** Seeded sample sighting, labelled as such in the UI. */
+  isDemo?: boolean;
 };
 
 function roundPublicCoordinate(value: number) {
@@ -136,6 +139,7 @@ export function sanitizeViewportRows(input: unknown): PublicReport[] {
       observedAt: row.observed_at,
       hasThumbnail: row.has_thumbnail,
       createdAt: row.created_at,
+      isDemo: row.is_demo,
     };
 
     if (row.location_mode === "point" && row.location_geojson.type === "Point") {

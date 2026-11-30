@@ -28,7 +28,7 @@ const contentSecurityPolicy = [
   "object-src 'none'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
-  `img-src ${sourceList(["'self'", "data:", "blob:", tileOrigin, supabaseOrigin, "https://*.tile.openstreetmap.org", "https://*.inaturalist.org", "https://*.inaturalist-open-data.s3.amazonaws.com"])}`,
+  `img-src ${sourceList(["'self'", "data:", "blob:", tileOrigin, supabaseOrigin, "https://*.tile.openstreetmap.org", "https://*.inaturalist.org", "https://inaturalist-open-data.s3.amazonaws.com"])}`,
   `connect-src ${sourceList(["'self'", supabaseOrigin, supabaseOrigin?.replace("https://", "wss://") ?? null, inaturalistOrigin])}`,
   "font-src 'self' data:",
   "media-src 'self' blob:",

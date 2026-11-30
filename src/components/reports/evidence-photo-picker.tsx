@@ -17,6 +17,7 @@ export function EvidencePhotoPicker({
   onUsePhotoLocation: (location: ExifLocation) => void;
 }) {
   const [gps, setGps] = useState<ExifLocation | null>(null);
+  const [photoChosen, setPhotoChosen] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +43,7 @@ export function EvidencePhotoPicker({
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setPreviewUrl(URL.createObjectURL(processed.blob));
       setGps(photoGps);
+      setPhotoChosen(true);
       onMediaChange(uploaded);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "The photo could not be processed.");
@@ -61,7 +63,7 @@ export function EvidencePhotoPicker({
         <input
           type="file"
           accept="image/jpeg,image/png,image/webp"
-          aria-describedby="photo-privacy-help photo-error"
+          aria-describedby={error ? "photo-privacy-help photo-error" : "photo-privacy-help"}
           aria-invalid={error ? "true" : undefined}
           disabled={busy}
           onChange={(event) => void selectPhoto(event.target.files?.[0])}
@@ -79,10 +81,21 @@ export function EvidencePhotoPicker({
           <span>Metadata Stripped</span>
         </div>
       ) : null}
-      <p className="field-note">{gps ? "Photo GPS was found." : "No usable photo GPS found."}</p>
-      {gps && draft.location.mode === "unresolved" ? (
-        <button type="button" aria-describedby="photo-privacy-help" onClick={() => onUsePhotoLocation(gps)}>
-          Use photo location ({gps.latitude.toFixed(4)}, {gps.longitude.toFixed(4)})
+      {photoChosen ? (
+        <p className="field-note">
+          {gps
+            ? "This photo contains GPS coordinates. They were read in the browser and stripped from the uploaded copy."
+            : "This photo has no usable GPS coordinates."}
+        </p>
+      ) : null}
+      {gps ? (
+        <button
+          type="button"
+          aria-describedby="photo-privacy-help"
+          onClick={() => onUsePhotoLocation(gps)}
+        >
+          {draft.location.mode === "unresolved" ? "Use photo location" : "Replace current location with photo GPS"}{" "}
+          ({gps.latitude.toFixed(4)}, {gps.longitude.toFixed(4)})
         </button>
       ) : null}
     </section>

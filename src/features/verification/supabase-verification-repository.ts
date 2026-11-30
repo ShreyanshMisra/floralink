@@ -46,6 +46,8 @@ function dataOrThrow(
   return response.data ? mapRegionalStatus(response.data) : null;
 }
 
+const VERIFICATION_REUSE_WINDOW_MS = 60 * 60_000;
+
 export function createSupabaseVerificationRepository(): VerificationRepository {
   const supabase = createServiceSupabaseClient();
   const selectedColumns =
@@ -89,6 +91,30 @@ export function createSupabaseVerificationRepository(): VerificationRepository {
     },
 
     async persistVerification(input) {
+      // Reuse an identical recent run instead of inserting a new permanent row
+      // for every (often anonymous) repeat lookup of the same taxon and area.
+      let reusable = supabase
+        .from("verification_runs")
+        .select("id")
+        .eq("jurisdiction", input.jurisdiction)
+        .eq("candidate_inaturalist_taxon_id", input.taxon.inaturalistTaxonId)
+        .eq("ecological_status", input.ecologicalStatus)
+        .eq("sensitivity_level", input.sensitivityLevel)
+        .eq("urgency", input.urgency)
+        .eq("warnings", JSON.stringify(input.warnings))
+        .gte("created_at", new Date(Date.now() - VERIFICATION_REUSE_WINDOW_MS).toISOString());
+      reusable = input.nearbyObservationCount === null
+        ? reusable.is("nearby_observation_count", null)
+        : reusable.eq("nearby_observation_count", input.nearbyObservationCount);
+      reusable = input.nearbyRadiusKm === null
+        ? reusable.is("nearby_radius_km", null)
+        : reusable.eq("nearby_radius_km", input.nearbyRadiusKm);
+      const { data: existing } = await reusable
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle<{ id: string }>();
+      if (existing) return existing.id;
+
       const { data, error } = await supabase
         .from("verification_runs")
         .insert({

@@ -84,10 +84,8 @@ describe("WebMCP staged review integration", () => {
 
     expect(await screen.findByText("Agent tools unavailable")).toBeVisible();
     expect(
-      screen.getByText(
-        "Agent tools unavailable in this browser. Manual reporting still works.",
-      ),
-    ).toBeVisible();
+      screen.getByRole("tooltip"),
+    ).toHaveTextContent(/does not expose WebMCP yet\. Try the agent demo/);
     expect(screen.getByRole("button", { name: "Report manually" })).toBeEnabled();
   });
 
@@ -178,5 +176,93 @@ describe("WebMCP staged review integration", () => {
       error: { code: "DRAFT_CONFLICT", currentStageId: staged.stageId },
     });
     expect(reportDraftStore.getState().draft?.notes).toBe("Keep this");
+  });
+
+  it("never exposes staged media paths to the agent", async () => {
+    const mock = installModelContextMock();
+    render(<WebMcpProvider><div /></WebMcpProvider>);
+    await waitFor(() => expect(mock.active.size).toBe(5));
+    await mock.active.get("stage_sighting_report")!.execute(stageInput, {
+      signal: new AbortController().signal,
+    });
+    reportDraftStore.getState().editFromHuman({
+      media: {
+        storagePath: "11111111-1111-4111-8111-111111111111/stage/photo.jpg",
+        mimeType: "image/jpeg",
+        sizeBytes: 1024,
+        width: 100,
+        height: 100,
+      },
+    });
+    const result = (await mock.active.get("get_staged_sighting")!.execute({}, {
+      signal: new AbortController().signal,
+    })) as { draft: Record<string, unknown> };
+    expect(result.draft).not.toHaveProperty("media");
+    expect(result.draft.hasEvidencePhoto).toBe(true);
+    expect(JSON.stringify(result)).not.toContain("11111111-1111-4111-8111-111111111111");
+  });
+
+  it("returns structured envelopes for non-JSON and network failures", async () => {
+    const mock = installModelContextMock();
+    render(<WebMcpProvider><div /></WebMcpProvider>);
+    await waitFor(() => expect(mock.active.size).toBe(5));
+    const search = mock.active.get("search_taxa")!;
+    const signal = new AbortController().signal;
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("<html>502 Bad Gateway</html>", { status: 502 }),
+    );
+    await expect(search.execute({ query: "kudzu" }, { signal })).resolves.toMatchObject({
+      ok: false,
+      error: { code: "INVALID_RESPONSE", retryable: true },
+    });
+
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await expect(
+      mock.active.get("verify_ecological_relevance")!.execute(
+        { species_guess: "kudzu" },
+        { signal },
+      ),
+    ).resolves.toMatchObject({ ok: false, error: { code: "NETWORK_ERROR" } });
+  });
+
+  it("rejects a verification summary for a different taxon than the staged one", async () => {
+    const mock = installModelContextMock();
+    render(<WebMcpProvider><div /></WebMcpProvider>);
+    await waitFor(() => expect(mock.active.size).toBe(5));
+    const taxon = (id: string, name: string) => ({
+      inaturalistTaxonId: id,
+      scientificName: name,
+      commonName: null,
+      rank: "species",
+      matchScore: null,
+      matchedName: name,
+      imageUrl: null,
+      sourceUrl: `https://www.inaturalist.org/taxa/${id}`,
+    });
+    const verificationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const result = await mock.active.get("stage_sighting_report")!.execute(
+      {
+        ...stageInput,
+        taxon: taxon("47208", "Popillia japonica"),
+        verification_id: verificationId,
+        verification: {
+          verificationId,
+          state: "verified",
+          taxon: taxon("70057", "Agrilus planipennis"),
+          jurisdiction: "US-MA",
+          ecologicalStatus: "invasive",
+          sensitivityLevel: "rounded_public",
+          urgency: "priority",
+          nearbyObservationCount: null,
+          nearbyRadiusKm: null,
+          warnings: [],
+          sources: [],
+        },
+      },
+      { signal: new AbortController().signal },
+    );
+    expect(result).toMatchObject({ ok: false, error: { code: "VALIDATION_ERROR" } });
+    expect(reportDraftStore.getState().draft).toBeNull();
   });
 });

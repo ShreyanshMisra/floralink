@@ -3,13 +3,21 @@
 import { useEffect } from "react";
 import { CircleMarker, Pane, Popup, Rectangle, useMap, useMapEvents } from "react-leaflet";
 
+import { useDemoStore } from "@/features/demo/demo-store";
 import { reportDraftStore, useReportDraftStore } from "@/features/reports/report-draft-store";
+
+/** Width reserved on the right for the agent demo panel on wide screens. */
+function overlayInsetRight(demoOpen: boolean) {
+  if (!demoOpen || typeof window === "undefined") return 0;
+  return window.matchMedia("(min-width: 56rem)").matches ? 440 : 0;
+}
 
 export function StagedLocationLayer() {
   const draft = useReportDraftStore((state) => state.draft);
   const editMode = useReportDraftStore((state) => state.locationEditMode);
   const map = useMap();
   const stagedLocation = draft?.location;
+  const demoOpen = useDemoStore((state) => state.open);
 
   useMapEvents({
     click(event) {
@@ -21,12 +29,15 @@ export function StagedLocationLayer() {
 
   useEffect(() => {
     if (!stagedLocation || stagedLocation.mode === "unresolved") return;
+    // Keep the staged sighting clear of the demo panel when it covers the map.
+    const insetRight = overlayInsetRight(demoOpen);
     if (stagedLocation.mode === "point") {
-      map.flyTo(
+      map.setView(
         [stagedLocation.latitude, stagedLocation.longitude],
         Math.max(map.getZoom(), 14),
         { animate: false },
       );
+      if (insetRight) map.panBy([insetRight / 2, 0], { animate: false });
       return;
     }
     map.fitBounds(
@@ -34,8 +45,16 @@ export function StagedLocationLayer() {
         [stagedLocation.south, stagedLocation.west],
         [stagedLocation.north, stagedLocation.east],
       ],
-      { padding: [28, 28], maxZoom: 15, animate: false },
+      {
+        paddingTopLeft: [28, 28],
+        paddingBottomRight: [28 + insetRight, 28],
+        maxZoom: 15,
+        animate: false,
+      },
     );
+    // Re-fitting when the panel opens or closes would fight the person's own
+    // panning, so only a new staged location moves the map.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stagedLocation, map]);
 
   useEffect(() => {

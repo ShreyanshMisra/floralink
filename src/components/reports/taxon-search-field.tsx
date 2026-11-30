@@ -14,11 +14,14 @@ type SearchEnvelope =
 export function TaxonSearchField({
   value,
   location,
+  selectedName,
   onChange,
   onSelect,
 }: {
   value: string;
   location: SightingLocation;
+  /** Name of the already-selected canonical taxon; no need to search for it. */
+  selectedName?: string | null;
   onChange: (value: string) => void;
   onSelect: (candidate: TaxonCandidate) => void;
 }) {
@@ -31,7 +34,11 @@ export function TaxonSearchField({
 
   useEffect(() => {
     const query = value.trim();
-    if (query.length < 2 || selectedQueryRef.current === query) {
+    if (
+      query.length < 2 ||
+      selectedQueryRef.current === query ||
+      (selectedName && selectedName.trim() === query)
+    ) {
       setResults([]);
       setStatus("idle");
       setError(null);
@@ -75,7 +82,7 @@ export function TaxonSearchField({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [location, value]);
+  }, [location, selectedName, value]);
 
   return (
     <div className="taxon-search">
@@ -119,10 +126,27 @@ export function TaxonSearchField({
                 onSelect(candidate);
               }}
             >
-              <strong>{candidate.commonName ?? candidate.scientificName}</strong>
-              <span>
-                {candidate.commonName ? `${candidate.scientificName} · ` : ""}
-                {candidate.rank ?? "unranked"}
+              {candidate.imageUrl ? (
+                // Remote iNaturalist thumbnails are tiny; next/image would only
+                // add an optimizer round trip.
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  className="taxon-thumbnail"
+                  src={candidate.imageUrl}
+                  alt=""
+                  width={44}
+                  height={44}
+                  loading="lazy"
+                />
+              ) : (
+                <span className="taxon-thumbnail taxon-thumbnail-empty" aria-hidden="true" />
+              )}
+              <span className="taxon-option-text">
+                <strong>{candidate.commonName ?? candidate.scientificName}</strong>
+                <span>
+                  {candidate.commonName ? `${candidate.scientificName} · ` : ""}
+                  {candidate.rank ?? "unranked"}
+                </span>
               </span>
             </button>
           </li>

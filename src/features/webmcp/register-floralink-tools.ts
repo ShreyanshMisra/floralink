@@ -7,6 +7,7 @@ import {
 import {
   getDraftValidationSummary,
   stageSightingInputSchema,
+  type StagedSightingReport,
 } from "@/features/reports/report-contracts";
 import {
   DraftConflictError,
@@ -19,43 +20,81 @@ import {
   webMcpToolSchemas,
 } from "@/features/webmcp/tool-contracts";
 
+export type FloraLinkToolName = keyof typeof webMcpToolSchemas;
+
+export interface FloraLinkToolDefinition extends WebMcpToolDefinition {
+  name: FloraLinkToolName;
+}
+
 interface RegisterToolsOptions {
   modelContext: WebMcpModelContext;
   signal: AbortSignal;
 }
 
-function validationFailure(error: z.ZodError) {
-  return {
-    ok: false,
-    error: {
-      code: "VALIDATION_ERROR",
-      message: "The tool input is invalid.",
-      fieldErrors: error.flatten().fieldErrors,
-    },
-  };
+function failure(code: string, message: string, extra: Record<string, unknown> = {}) {
+  return { ok: false, error: { code, message, ...extra } };
 }
 
-async function readApiResponse(response: Response) {
-  const body = (await response.json()) as Record<string, unknown>;
+function validationFailure(error: z.ZodError) {
+  return failure("VALIDATION_ERROR", "The tool input is invalid.", {
+    fieldErrors: error.flatten().fieldErrors,
+  });
+}
+
+/**
+ * Calls a FloraLink API route and always resolves to a structured envelope.
+ * Tool handlers must never reject: an agent can recover from
+ * `{ ok: false, error }`, but not from a thrown network or parse error
+ * (for example a CDN's HTML 502 page).
+ */
+async function requestApi(input: string, init: RequestInit) {
+  let response: Response;
+  try {
+    response = await fetch(input, init);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return failure("REQUEST_ABORTED", "The tool call was cancelled.");
+    }
+    return failure("NETWORK_ERROR", "FloraLink could not be reached. Retry shortly.", {
+      retryable: true,
+    });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    return failure(
+      "INVALID_RESPONSE",
+      `FloraLink returned an unreadable response (HTTP ${response.status}).`,
+      { retryable: response.status >= 500 },
+    );
+  }
+
   if (!response.ok) {
     return {
       ok: false,
       error:
-        body.error ?? {
-          code: "REQUEST_FAILED",
-          message: "The FloraLink request could not be completed.",
-        },
+        body.error ??
+        { code: "REQUEST_FAILED", message: "The FloraLink request could not be completed." },
     };
   }
   return body;
 }
 
-export async function registerFloraLinkTools({
-  modelContext,
-  signal,
-}: RegisterToolsOptions) {
-  signal.throwIfAborted();
-  await modelContext.registerTool(
+/** The agent-safe view of a draft: no storage paths or auth-derived IDs. */
+export function toAgentSafeDraft(draft: StagedSightingReport) {
+  const { media, ...safeDraft } = draft;
+  return { ...safeDraft, hasEvidencePhoto: media !== null };
+}
+
+/**
+ * Builds FloraLink's five WebMCP tool definitions. Registration hands these to
+ * `document.modelContext`, and the in-app demo calls the same `execute`
+ * handlers, so the demo exercises exactly what a real agent would.
+ */
+export function createFloraLinkTools(): FloraLinkToolDefinition[] {
+  return [
     {
       name: "search_taxa",
       description:
@@ -74,18 +113,9 @@ export async function registerFloraLinkTools({
           params.set("lat", String(parsed.data.location_hint.latitude));
           params.set("lng", String(parsed.data.location_hint.longitude));
         }
-        return readApiResponse(
-          await fetch(`/api/taxa/search?${params}`, {
-            signal: context.signal,
-          }),
-        );
+        return requestApi(`/api/taxa/search?${params}`, { signal: context.signal });
       },
     },
-    { signal },
-  );
-
-  signal.throwIfAborted();
-  await modelContext.registerTool(
     {
       name: "verify_ecological_relevance",
       description:
@@ -97,29 +127,22 @@ export async function registerFloraLinkTools({
         const parsed = verifyEcologicalRelevanceToolInputSchema.safeParse(input);
         if (!parsed.success) return validationFailure(parsed.error);
         const request = parsed.data;
-        return readApiResponse(
-          await fetch("/api/verification", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              inaturalistTaxonId: request.inaturalist_taxon_id,
-              scientificName: request.scientific_name,
-              rawTaxonGuess: request.species_guess,
-              jurisdiction: request.jurisdiction,
-              location: request.location
-                ? { mode: "point", ...request.location }
-                : undefined,
-            }),
-            signal: context.signal,
+        return requestApi("/api/verification", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            inaturalistTaxonId: request.inaturalist_taxon_id,
+            scientificName: request.scientific_name,
+            rawTaxonGuess: request.species_guess,
+            jurisdiction: request.jurisdiction,
+            location: request.location
+              ? { mode: "point", ...request.location }
+              : undefined,
           }),
-        );
+          signal: context.signal,
+        });
       },
     },
-    { signal },
-  );
-
-  signal.throwIfAborted();
-  await modelContext.registerTool(
     {
       name: "get_device_location",
       description:
@@ -134,26 +157,15 @@ export async function registerFloraLinkTools({
           return { ok: true, data: await getDevicePosition() };
         } catch (error) {
           if (error instanceof DevicePositionError) {
-            return {
-              ok: false,
-              error: { code: error.code, message: error.message },
-            };
+            return failure(error.code, error.message);
           }
-          return {
-            ok: false,
-            error: {
-              code: "POSITION_UNAVAILABLE",
-              message: "The browser could not determine the device location.",
-            },
-          };
+          return failure(
+            "POSITION_UNAVAILABLE",
+            "The browser could not determine the device location.",
+          );
         }
       },
     },
-    { signal },
-  );
-
-  signal.throwIfAborted();
-  await modelContext.registerTool(
     {
       name: "stage_sighting_report",
       description:
@@ -175,24 +187,14 @@ export async function registerFloraLinkTools({
           };
         } catch (error) {
           if (error instanceof DraftConflictError) {
-            return {
-              ok: false,
-              error: {
-                code: error.code,
-                message: error.message,
-                currentStageId: error.currentStageId,
-              },
-            };
+            return failure(error.code, error.message, {
+              currentStageId: error.currentStageId,
+            });
           }
           throw error;
         }
       },
     },
-    { signal },
-  );
-
-  signal.throwIfAborted();
-  await modelContext.registerTool(
     {
       name: "get_staged_sighting",
       description:
@@ -204,11 +206,20 @@ export async function registerFloraLinkTools({
         const draft = reportDraftStore.getState().draft;
         return {
           ok: true,
-          draft,
+          draft: draft ? toAgentSafeDraft(draft) : null,
           missingOrUncertainFields: getDraftValidationSummary(draft),
         };
       },
     },
-    { signal },
-  );
+  ];
+}
+
+export async function registerFloraLinkTools({
+  modelContext,
+  signal,
+}: RegisterToolsOptions) {
+  for (const tool of createFloraLinkTools()) {
+    signal.throwIfAborted();
+    await modelContext.registerTool(tool, { signal });
+  }
 }
