@@ -20,22 +20,52 @@ export class DraftConflictError extends Error {
   }
 }
 
-type HumanDraftPatch = Partial<
+export type HumanDraftPatch = Partial<
   Pick<
     StagedSightingReport,
-      | "rawTaxonGuess"
-      | "taxon"
-      | "identificationConfidence"
+    | "rawTaxonGuess"
+    | "taxon"
+    | "identificationConfidence"
     | "location"
     | "observedAt"
     | "hostStatus"
     | "notes"
-      | "agentEvidenceSummary"
+    | "agentEvidenceSummary"
     | "verification"
     | "acknowledgedApproximateLocation"
     | "media"
   >
 >;
+
+/**
+ * Applies a human edit while keeping draft invariants:
+ * - a verification must describe the currently selected taxon, so changing or
+ *   clearing the taxon drops a verification that no longer matches;
+ * - an approximate-area acknowledgement covers one specific area, so any new
+ *   location requires a fresh acknowledgement.
+ */
+export function applyHumanPatch(
+  draft: StagedSightingReport,
+  patch: HumanDraftPatch,
+): StagedSightingReport {
+  const next: StagedSightingReport = {
+    ...draft,
+    ...patch,
+    revision: draft.revision + 1,
+    lastEditedBy: "human",
+  };
+  if (
+    "taxon" in patch &&
+    !("verification" in patch) &&
+    next.verification?.taxon?.inaturalistTaxonId !== next.taxon?.inaturalistTaxonId
+  ) {
+    next.verification = null;
+  }
+  if ("location" in patch && !("acknowledgedApproximateLocation" in patch)) {
+    next.acknowledgedApproximateLocation = false;
+  }
+  return next;
+}
 
 export interface ReportDraftState {
   hydrated: boolean;
@@ -96,7 +126,8 @@ export const reportDraftStore = createStore<ReportDraftState>()(
         const draft: StagedSightingReport = {
           stageId: current?.stageId ?? createStageId(),
           revision: (current?.revision ?? 0) + 1,
-          taxon: input.taxon ?? null,
+          // A verification resolves a taxon; use it when the agent omitted one.
+          taxon: input.taxon ?? input.verification?.taxon ?? null,
           rawTaxonGuess: input.raw_taxon_guess,
           identificationConfidence: input.identification_confidence ?? null,
           location: input.location,
@@ -149,14 +180,7 @@ export const reportDraftStore = createStore<ReportDraftState>()(
       },
       editFromHuman: (patch) =>
         set((state) => ({
-          draft: state.draft
-            ? {
-                ...state.draft,
-                ...patch,
-                revision: state.draft.revision + 1,
-                lastEditedBy: "human",
-              }
-            : null,
+          draft: state.draft ? applyHumanPatch(state.draft, patch) : null,
           announcement: state.draft ? "Draft updated" : state.announcement,
         })),
       setLocationEditMode: (mode) =>

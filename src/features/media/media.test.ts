@@ -36,4 +36,28 @@ describe("browser media processing", () => {
     await expect(extractExifLocation(processed.blob)).resolves.toBeNull();
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it("falls back to JPEG when the browser cannot encode WebP", async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], "leaf.png", { type: "image/png" });
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 400, height: 300, close: vi.fn() }));
+    const requested: string[] = [];
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ fillStyle: "", fillRect: vi.fn(), drawImage: vi.fn() }),
+      toBlob: (callback: BlobCallback, type: string) => {
+        requested.push(type);
+        // Simulates a browser without a WebP encoder: it returns PNG instead.
+        const actual = type === "image/webp" ? "image/png" : type;
+        callback(new Blob([new Uint8Array([0xff, 0xd8])], { type: actual }));
+      },
+    } as unknown as HTMLCanvasElement;
+    vi.spyOn(document, "createElement").mockReturnValue(canvas);
+
+    const processed = await processImage(file);
+    expect(requested).toEqual(["image/webp", "image/jpeg"]);
+    expect(processed.mimeType).toBe("image/jpeg");
+    expect(processed.extension).toBe("jpg");
+    expect(processed.blob.type).toBe("image/jpeg");
+  });
 });

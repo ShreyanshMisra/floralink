@@ -9,6 +9,10 @@ const normalizedOptionalText = (maximum: number) =>
     .transform((value) => value.normalize("NFC").trim().replace(/\s+/g, " "))
     .pipe(z.string().max(maximum));
 
+/** Shared with the database CHECK constraints in the domain model. */
+export const NOTES_MAX_LENGTH = 2_000;
+export const EVIDENCE_SUMMARY_MAX_LENGTH = 1_000;
+
 const latitudeSchema = z.number().min(-90).max(90);
 const longitudeSchema = z.number().min(-180).max(180);
 const roughDescriptionSchema = normalizedOptionalText(500).optional();
@@ -19,7 +23,6 @@ export const locationSourceSchema = z.enum([
   "photo_exif",
   "manual_pin",
   "manual_bbox",
-  "relative_derived",
 ]);
 
 export const pointLocationSchema = z.object({
@@ -29,15 +32,6 @@ export const pointLocationSchema = z.object({
   accuracyMeters: z.number().min(0).max(100_000).nullable(),
   source: locationSourceSchema.exclude(["manual_bbox"]),
   roughDescription: roughDescriptionSchema,
-  reference: z
-    .object({
-      label: z.string().trim().min(1).max(200),
-      latitude: latitudeSchema,
-      longitude: longitudeSchema,
-      distanceMeters: z.number().min(0).max(100_000),
-      bearingDegrees: z.number().min(0).lt(360),
-    })
-    .optional(),
 });
 
 const boundingBoxLocationObjectSchema = z.object({
@@ -50,25 +44,29 @@ const boundingBoxLocationObjectSchema = z.object({
     roughDescription: roughDescriptionSchema,
   });
 
-export const boundingBoxLocationSchema = boundingBoxLocationObjectSchema.superRefine(
-  (value, context) => {
-    if (value.south >= value.north) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "South must be less than north.",
-        path: ["south"],
-      });
-    }
-    if (value.west >= value.east) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message:
-          "West must be less than east. Antimeridian-crossing boxes are unsupported.",
-        path: ["west"],
-      });
-    }
-  },
-);
+function refineBoundingBox(
+  value: z.infer<typeof boundingBoxLocationObjectSchema>,
+  context: z.RefinementCtx,
+) {
+  if (value.south >= value.north) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "South must be less than north.",
+      path: ["south"],
+    });
+  }
+  if (value.west >= value.east) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message:
+        "West must be less than east. Antimeridian-crossing boxes are unsupported.",
+      path: ["west"],
+    });
+  }
+}
+
+export const boundingBoxLocationSchema =
+  boundingBoxLocationObjectSchema.superRefine(refineBoundingBox);
 
 export const unresolvedLocationSchema = z.object({
   mode: z.literal("unresolved"),
@@ -88,22 +86,7 @@ export const sightingLocationSchema = z
     unresolvedLocationSchema,
   ])
   .superRefine((value, context) => {
-    if (value.mode !== "bounding_box") return;
-    if (value.south >= value.north) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "South must be less than north.",
-        path: ["south"],
-      });
-    }
-    if (value.west >= value.east) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message:
-          "West must be less than east. Antimeridian-crossing boxes are unsupported.",
-        path: ["west"],
-      });
-    }
+    if (value.mode === "bounding_box") refineBoundingBox(value, context);
   });
 
 export const hostStatusSchema = z.enum([
@@ -121,8 +104,10 @@ export const stageSightingInputSchema = z
     location: sightingLocationSchema,
     observed_at: z.string().datetime({ offset: true }),
     host_status: hostStatusSchema,
-    notes: normalizedOptionalText(2_000).default(""),
-    agent_evidence_summary: normalizedOptionalText(2_000).nullable().optional(),
+    notes: normalizedOptionalText(NOTES_MAX_LENGTH).default(""),
+    agent_evidence_summary: normalizedOptionalText(EVIDENCE_SUMMARY_MAX_LENGTH)
+      .nullable()
+      .optional(),
     verification_id: z.string().uuid().optional(),
     verification: ecologicalVerificationSchema.nullable().optional(),
     expected_stage_id: z.string().uuid().optional(),
@@ -144,6 +129,25 @@ export const stageSightingInputSchema = z
         code: z.ZodIssueCode.custom,
         message: "verification_id must match the verification summary.",
         path: ["verification_id"],
+      });
+    }
+    const verifiedTaxonId = value.verification?.taxon?.inaturalistTaxonId;
+    if (
+      verifiedTaxonId &&
+      value.taxon &&
+      value.taxon.inaturalistTaxonId !== verifiedTaxonId
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "The verification summary belongs to a different taxon than the staged taxon.",
+        path: ["verification"],
+      });
+    }
+    if (value.verification && !verifiedTaxonId) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "A verification summary must identify the taxon it verified.",
+        path: ["verification"],
       });
     }
     if (

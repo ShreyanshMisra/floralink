@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import { stageSightingInputSchema } from "@/features/reports/report-contracts";
+import {
+  EVIDENCE_SUMMARY_MAX_LENGTH,
+  NOTES_MAX_LENGTH,
+  stageSightingInputSchema,
+} from "@/features/reports/report-contracts";
 
 const locationHintSchema = z.object({
   latitude: z.number().min(-90).max(90),
@@ -169,28 +173,9 @@ export const sightingLocationJsonSchema = {
             "device",
             "photo_exif",
             "manual_pin",
-            "relative_derived",
           ],
         },
         roughDescription: { type: "string", maxLength: 500 },
-        reference: {
-          type: "object",
-          additionalProperties: false,
-          required: [
-            "label",
-            "latitude",
-            "longitude",
-            "distanceMeters",
-            "bearingDegrees",
-          ],
-          properties: {
-            label: { type: "string", minLength: 1, maxLength: 200 },
-            latitude: { type: "number", minimum: -90, maximum: 90 },
-            longitude: { type: "number", minimum: -180, maximum: 180 },
-            distanceMeters: { type: "number", minimum: 0, maximum: 100000 },
-            bearingDegrees: { type: "number", minimum: 0, exclusiveMaximum: 360 },
-          },
-        },
       },
     },
     {
@@ -241,6 +226,7 @@ export const stagedSightingJsonSchema = {
     "stagedAt",
     "lastEditedBy",
     "acknowledgedApproximateLocation",
+    "hasEvidencePhoto",
   ],
   properties: {
     stageId: { type: "string", format: "uuid" },
@@ -264,6 +250,7 @@ export const stagedSightingJsonSchema = {
     stagedAt: { type: "string", format: "date-time" },
     lastEditedBy: { enum: ["agent", "human"] },
     acknowledgedApproximateLocation: { type: "boolean" },
+    hasEvidencePhoto: { type: "boolean" },
   },
 } as const;
 
@@ -353,8 +340,11 @@ export const webMcpToolSchemas = {
         location: sightingLocationJsonSchema,
         observed_at: { type: "string", format: "date-time" },
         host_status: { enum: ["healthy", "damaged", "dead", "unknown"] },
-        notes: { type: "string", maxLength: 2000, default: "" },
-        agent_evidence_summary: nullableStringSchema,
+        notes: { type: "string", maxLength: NOTES_MAX_LENGTH, default: "" },
+        agent_evidence_summary: {
+          type: ["string", "null"],
+          maxLength: EVIDENCE_SUMMARY_MAX_LENGTH,
+        },
         verification_id: { type: "string", format: "uuid" },
         verification: {
           anyOf: [ecologicalVerificationJsonSchema, { type: "null" }],

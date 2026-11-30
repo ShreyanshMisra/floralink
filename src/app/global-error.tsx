@@ -5,6 +5,10 @@ import Link from "next/link";
 
 import { logClientErrorBoundary } from "@/lib/safe-client-log";
 
+// The root layout (and its stylesheet import) is replaced when this boundary
+// renders, so the global styles must be imported here too.
+import "./globals.css";
+
 export default function GlobalError({
   error,
   reset,
@@ -23,8 +27,10 @@ export default function GlobalError({
           <p className="eyebrow">FloraLink</p>
           <h1>Something interrupted this view</h1>
           <p>
-            Your staged report remains in this browser session. Try loading the
-            view again; if the problem continues, return to the home page.
+            Try loading the view again. If you had a draft open, it is normally
+            kept in this tab&apos;s session storage, unless the browser blocks
+            storage (for example in some private windows). If the problem
+            continues, return to the home page.
           </p>
           <div className="page-actions">
             <button type="button" className="confirm-button" onClick={reset}>

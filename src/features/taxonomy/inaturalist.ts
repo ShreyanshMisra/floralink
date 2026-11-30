@@ -75,6 +75,18 @@ interface InaturalistAdapterOptions {
   baseUrl?: string;
   userAgent?: string;
   fetchImplementation?: typeof fetch;
+  timeoutMs?: number;
+  revalidateSeconds?: number;
+}
+
+/**
+ * Reads an optional positive integer from the environment. The adapter is also
+ * imported by unit tests that do not load the full validated environment, so
+ * it falls back to the documented default rather than importing `@/env`.
+ */
+function positiveIntegerFromEnv(value: string | undefined, fallback: number) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function mapRawTaxon(rawTaxon: z.infer<typeof rawTaxonSchema>): TaxonCandidate {
@@ -107,12 +119,21 @@ export function createInaturalistAdapter(
   );
   const userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
   const fetchImplementation = options.fetchImplementation ?? fetch;
+  const timeoutMs =
+    options.timeoutMs ??
+    positiveIntegerFromEnv(process.env.EXTERNAL_API_TIMEOUT_MS, INATURALIST_TIMEOUT_MS);
+  const revalidateSeconds =
+    options.revalidateSeconds ??
+    positiveIntegerFromEnv(
+      process.env.INATURALIST_CACHE_TTL_SECONDS,
+      INATURALIST_REVALIDATE_SECONDS,
+    );
 
   async function getJson(path: string, searchParams: URLSearchParams) {
     const requestUrl = new URL(`${baseUrl}${path}`);
     requestUrl.search = searchParams.toString();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), INATURALIST_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetchImplementation(requestUrl, {
@@ -121,7 +142,7 @@ export function createInaturalistAdapter(
           "User-Agent": userAgent,
         },
         signal: controller.signal,
-        next: { revalidate: INATURALIST_REVALIDATE_SECONDS },
+        next: { revalidate: revalidateSeconds },
       });
 
       if (!response.ok) {

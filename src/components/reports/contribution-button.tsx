@@ -46,7 +46,16 @@ export function ContributionButton() {
         disabled={status === "loading"}
         aria-busy={status === "loading"}
       >
-        {status === "loading" ? "Starting…" : label}
+        {status === "loading" ? (
+          "Starting…"
+        ) : (
+          <>
+            <span className="label-long">{label}</span>
+            <span className="label-short" aria-hidden="true">
+              {draft ? "Draft" : "Report"}
+            </span>
+          </>
+        )}
       </button>
       <span className="sr-only" aria-live="polite">
         {status === "error"

@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { AgentDemoButton } from "@/components/demo/agent-demo";
 import { FloraMapShell } from "@/components/map/flora-map-shell";
 import { ContributionButton } from "@/components/reports/contribution-button";
 import { DraftAnnouncement } from "@/components/reports/staged-report-card";
@@ -19,6 +20,7 @@ export default function Home() {
             <Link href="/privacy">Privacy</Link>
           </nav>
           <WebMcpStatusBadge />
+          <AgentDemoButton />
           <ContributionButton />
         </div>
       </header>

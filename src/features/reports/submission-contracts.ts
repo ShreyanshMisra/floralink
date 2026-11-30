@@ -2,7 +2,9 @@ import { z } from "zod";
 
 import {
   boundingBoxLocationSchema,
+  EVIDENCE_SUMMARY_MAX_LENGTH,
   hostStatusSchema,
+  NOTES_MAX_LENGTH,
   pointLocationSchema,
   stagedMediaSchema,
 } from "@/features/reports/report-contracts";
@@ -21,8 +23,8 @@ export const reportSubmissionSchema = z
     location: z.union([pointLocationSchema, boundingBoxLocationSchema]),
     observedAt: z.string().datetime({ offset: true }),
     hostStatus: hostStatusSchema,
-    notes: normalizedText(2_000),
-    agentEvidenceSummary: normalizedText(1_000).nullable(),
+    notes: normalizedText(NOTES_MAX_LENGTH),
+    agentEvidenceSummary: normalizedText(EVIDENCE_SUMMARY_MAX_LENGTH).nullable(),
     verificationId: z.string().uuid().nullable().optional().default(null),
     acknowledgedApproximateLocation: z.boolean(),
     humanAcknowledged: z.literal(true),
@@ -35,6 +37,13 @@ export const reportSubmissionSchema = z
         code: z.ZodIssueCode.custom,
         message: "Observation time cannot be in the future.",
         path: ["observedAt"],
+      });
+    }
+    if (value.verificationId && !value.taxon) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "A regional status check requires the selected species it was run for.",
+        path: ["taxon"],
       });
     }
     if (value.location.mode === "bounding_box" && !value.acknowledgedApproximateLocation) {

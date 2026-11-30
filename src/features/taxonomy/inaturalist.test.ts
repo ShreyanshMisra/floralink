@@ -123,4 +123,18 @@ describe("iNaturalist adapter", () => {
     },
     7_000,
   );
+
+  it("honors a configured timeout instead of the default", async () => {
+    server.use(
+      http.get(`${baseUrl}/taxa/autocomplete`, async () => {
+        await delay("infinite");
+        return HttpResponse.json({ results: [] });
+      }),
+    );
+    const startedAt = Date.now();
+    await expect(
+      createInaturalistAdapter({ baseUrl, timeoutMs: 50 }).searchTaxa({ query: "ash" }),
+    ).rejects.toBeInstanceOf(InaturalistUnavailableError);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
 });

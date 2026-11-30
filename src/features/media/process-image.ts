@@ -48,9 +48,8 @@ export async function processImage(file: File): Promise<ProcessedImage> {
     const scale = Math.min(1, MAX_LONG_EDGE / Math.max(source.width, source.height));
     let width = Math.max(1, Math.round(source.width * scale));
     let height = Math.max(1, Math.round(source.height * scale));
-    const mimeType: ProcessedImage["mimeType"] =
+    let mimeType: ProcessedImage["mimeType"] =
       file.type === "image/jpeg" ? "image/jpeg" : "image/webp";
-    const extension = mimeType === "image/jpeg" ? "jpg" : "webp";
     let quality = 0.9;
 
     for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -67,7 +66,18 @@ export async function processImage(file: File): Promise<ProcessedImage> {
       }
       context.drawImage(source, 0, 0, width, height);
       const blob = await canvasToBlob(canvas, mimeType, quality);
+      // Browsers without a WebP encoder silently return PNG from toBlob().
+      // Never label that PNG as WebP; re-encode as JPEG instead.
+      if (blob.type && blob.type !== mimeType) {
+        if (mimeType === "image/webp") {
+          mimeType = "image/jpeg";
+          attempt -= 1;
+          continue;
+        }
+        throw new ImageProcessingError("The browser could not encode this image.");
+      }
       if (blob.size <= MAX_OUTPUT_BYTES) {
+        const extension = mimeType === "image/jpeg" ? "jpg" : "webp";
         return { blob, mimeType, extension, width, height };
       }
 

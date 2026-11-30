@@ -20,7 +20,8 @@ const receipt = {
 };
 
 let persisted: typeof receipt | null;
-const rpc = vi.fn(async (..._args: unknown[]) => {
+type RpcResult = { data: unknown; error: { code: string; message: string } | null };
+const rpc = vi.fn(async (..._args: unknown[]): Promise<RpcResult> => {
   void _args;
   persisted ??= receipt;
   return { data: persisted, error: null };
@@ -115,6 +116,35 @@ describe("POST /api/reports", () => {
     })));
     expect(response.status).toBe(403);
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("rejects a verification id without the species it was run for", async () => {
+    const response = await POST(request(validBody({
+      verificationId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      taxon: null,
+    })));
+    expect(response.status).toBe(400);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("maps a database taxon/verification mismatch to a specific error", async () => {
+    rpc.mockResolvedValueOnce({
+      data: null,
+      error: { code: "22023", message: "Verification does not match the submitted taxon" },
+    });
+    const response = await POST(request(validBody()));
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.code).toBe("VERIFICATION_MISMATCH");
+  });
+
+  it("maps the database submission rate limit to 429", async () => {
+    rpc.mockResolvedValueOnce({
+      data: null,
+      error: { code: "FL429", message: "Too many submissions." },
+    });
+    const response = await POST(request(validBody()));
+    expect(response.status).toBe(429);
+    expect((await response.json()).error.retryable).toBe(true);
   });
 
   it("allows a human-reviewed unverified submission and leaves authority to the RPC", async () => {

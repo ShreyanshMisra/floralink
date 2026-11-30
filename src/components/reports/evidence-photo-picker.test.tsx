@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import "@testing-library/jest-dom/vitest";
+
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EvidencePhotoPicker } from "@/components/reports/evidence-photo-picker";
 import type { StagedSightingReport } from "@/features/reports/report-contracts";
@@ -38,6 +40,8 @@ const draft: StagedSightingReport = {
   },
 };
 
+afterEach(cleanup);
+
 describe("EvidencePhotoPicker", () => {
   it("renders processed photo details as compact badges", () => {
     render(
@@ -53,5 +57,20 @@ describe("EvidencePhotoPicker", () => {
     expect(details.textContent).toContain("104 KB");
     expect(details.textContent).toContain("Metadata Stripped");
     expect(details.textContent).not.toContain("Ready:");
+  });
+
+  it("does not claim a missing photo GPS before any photo is chosen", () => {
+    render(
+      <EvidencePhotoPicker
+        draft={{ ...draft, media: null }}
+        onMediaChange={vi.fn()}
+        onUsePhotoLocation={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/GPS coordinates/)).toBeNull();
+    expect(screen.getByLabelText(/Choose JPEG/)).toHaveAttribute(
+      "aria-describedby",
+      "photo-privacy-help",
+    );
   });
 });

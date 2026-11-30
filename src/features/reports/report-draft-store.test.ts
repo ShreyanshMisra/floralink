@@ -33,6 +33,31 @@ beforeEach(() => {
   });
 });
 
+const eabTaxon = {
+  inaturalistTaxonId: "70057",
+  scientificName: "Agrilus planipennis",
+  commonName: "Emerald Ash Borer",
+  rank: "species",
+  matchScore: null,
+  matchedName: "emerald ash borer",
+  imageUrl: null,
+  sourceUrl: "https://www.inaturalist.org/taxa/70057",
+};
+
+const eabVerification = {
+  verificationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  state: "verified" as const,
+  taxon: eabTaxon,
+  jurisdiction: "US-MA",
+  ecologicalStatus: "invasive" as const,
+  sensitivityLevel: "rounded_public" as const,
+  urgency: "priority" as const,
+  nearbyObservationCount: null,
+  nearbyRadiusKm: null,
+  warnings: [],
+  sources: [],
+};
+
 describe("reportDraftStore", () => {
   it("increments revisions and marks human edits", () => {
     const staged = reportDraftStore.getState().stageFromAgent(baseInput);
@@ -78,5 +103,54 @@ describe("reportDraftStore", () => {
       revision: 3,
       lastEditedBy: "agent",
     });
+  });
+
+  it("drops a verification when the human clears the selected taxon", () => {
+    reportDraftStore.getState().stageFromAgent({
+      ...baseInput,
+      taxon: eabTaxon,
+      verification_id: eabVerification.verificationId,
+      verification: eabVerification,
+    });
+    reportDraftStore.getState().editFromHuman({ taxon: null });
+    expect(reportDraftStore.getState().draft?.verification).toBeNull();
+  });
+
+  it("keeps a verification when an unrelated field changes", () => {
+    reportDraftStore.getState().stageFromAgent({
+      ...baseInput,
+      taxon: eabTaxon,
+      verification_id: eabVerification.verificationId,
+      verification: eabVerification,
+    });
+    reportDraftStore.getState().editFromHuman({ notes: "More detail" });
+    expect(reportDraftStore.getState().draft?.verification?.verificationId).toBe(
+      eabVerification.verificationId,
+    );
+  });
+
+  it("fills the taxon from an agent verification when the agent omitted it", () => {
+    const staged = reportDraftStore.getState().stageFromAgent({
+      ...baseInput,
+      verification_id: eabVerification.verificationId,
+      verification: eabVerification,
+    });
+    expect(staged.taxon?.inaturalistTaxonId).toBe("70057");
+  });
+
+  it("requires a fresh approximate-area acknowledgement for each new area", () => {
+    reportDraftStore.getState().stageFromAgent(baseInput);
+    const store = reportDraftStore.getState();
+    store.setLocationEditMode("bounding_box");
+    reportDraftStore.getState().handleMapLocationClick(42.3, -71.2);
+    reportDraftStore.getState().handleMapLocationClick(42.4, -71.1);
+    reportDraftStore.getState().editFromHuman({ acknowledgedApproximateLocation: true });
+    expect(reportDraftStore.getState().draft?.acknowledgedApproximateLocation).toBe(true);
+
+    reportDraftStore.getState().setLocationEditMode("bounding_box");
+    reportDraftStore.getState().handleMapLocationClick(42.31, -71.21);
+    reportDraftStore.getState().handleMapLocationClick(42.41, -71.11);
+    expect(reportDraftStore.getState().draft?.location.mode).toBe("bounding_box");
+    expect(reportDraftStore.getState().draft?.acknowledgedApproximateLocation).toBe(false);
   });
 });

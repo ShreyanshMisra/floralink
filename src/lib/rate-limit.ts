@@ -28,12 +28,26 @@ interface Bucket {
   resetAt: number;
 }
 
-const MAX_TRACKED_KEYS = 10_000;
+export const MAX_TRACKED_KEYS = 10_000;
 const buckets = new Map<string, Bucket>();
 
 function pruneExpired(now: number) {
   for (const [key, bucket] of buckets) {
     if (bucket.resetAt <= now) buckets.delete(key);
+  }
+}
+
+/**
+ * Keeps memory bounded even when every tracked key is still live (for example
+ * a flood of distinct spoofed client keys). Map iteration order is insertion
+ * order, so the first keys are the oldest buckets.
+ */
+function makeRoom(now: number) {
+  pruneExpired(now);
+  while (buckets.size >= MAX_TRACKED_KEYS) {
+    const oldest = buckets.keys().next().value;
+    if (oldest === undefined) break;
+    buckets.delete(oldest);
   }
 }
 
@@ -46,7 +60,7 @@ export function checkRateLimit(
   let bucket = buckets.get(key);
 
   if (!bucket || bucket.resetAt <= now) {
-    if (buckets.size >= MAX_TRACKED_KEYS) pruneExpired(now);
+    if (buckets.size >= MAX_TRACKED_KEYS) makeRoom(now);
     bucket = { count: 0, resetAt: now + policy.windowMs };
     buckets.set(key, bucket);
   }
@@ -60,17 +74,27 @@ export function checkRateLimit(
   };
 }
 
-/** Identifies the caller by the first address in the proxy chain. */
+/**
+ * Identifies the caller. Platform-set headers come first: Vercel overwrites
+ * x-vercel-forwarded-for and x-real-ip with the connecting address, while the
+ * leftmost x-forwarded-for entry is client-controlled on proxies that append
+ * to the header rather than replace it.
+ */
 export function clientKeyFromRequest(request: NextRequest | Request) {
-  const forwarded = request.headers.get("x-forwarded-for");
-  const first = forwarded?.split(",")[0]?.trim();
-  return first || request.headers.get("x-real-ip")?.trim() || "unknown";
+  const headers = request.headers;
+  const vercel = headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+  if (vercel) return vercel;
+  const realIp = headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return forwarded || "unknown";
 }
 
 export const rateLimitPolicies = {
   submitReport: { name: "submit-report", limit: 10, windowMs: 10 * 60_000 },
   verification: { name: "verification", limit: 30, windowMs: 60_000 },
   taxaSearch: { name: "taxa-search", limit: 60, windowMs: 60_000 },
+  reportDetail: { name: "report-detail", limit: 60, windowMs: 60_000 },
 } satisfies Record<string, RateLimitPolicy>;
 
 /** Standard 429 envelope matching FloraLink's API error shape. */
