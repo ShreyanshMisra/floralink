@@ -1,7 +1,33 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(62);
+select plan(75);
+
+-- Sample data shipped by migrations: check it, then clear it so the counts
+-- below only see this file's fixtures (everything rolls back at the end).
+select ok(
+  not exists (
+    select 1 from public.reports_in_view(41, -73.5, 43.5, -69)
+    where report_id = 'd3e0d3e0-0001-4000-8000-000000000012'
+  ),
+  'sample protected-species sighting stays off the public map'
+);
+select is(
+  (select count(*)::int from public.reports_in_view(41, -73.5, 43.5, -69) where is_demo),
+  11,
+  'public sample sightings are visible and flagged as demo data'
+);
+select is(
+  (select count(*)::int from public.regional_taxon_status where jurisdiction = 'US-MA'),
+  22,
+  'Massachusetts authority dataset is loaded'
+);
+select is(
+  (select count(*)::int from public.regional_taxon_status where status = 'protected' and sensitivity_level <> 'private'),
+  0,
+  'every protected taxon uses private sensitivity'
+);
+delete from public.reports where is_demo;
 
 insert into auth.users (id, aud, role, email, created_at, updated_at)
 values
@@ -9,12 +35,17 @@ values
   ('22222222-2222-4222-8222-222222222222', 'authenticated', 'authenticated', 'other@example.test', now(), now());
 
 insert into public.verification_runs (
-  id, requested_guess, jurisdiction, state, ecological_status, sensitivity_level, urgency, retrieved_at
+  id, requested_guess, jurisdiction, candidate_inaturalist_taxon_id, candidate_scientific_name,
+  candidate_common_name, candidate_rank, state, ecological_status, sensitivity_level, urgency, retrieved_at
 )
 values (
   'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0',
   'emerald ash borer',
   'US-MA',
+  '70057',
+  'Agrilus planipennis',
+  'Emerald ash borer',
+  'species',
   'verified',
   'invasive',
   'rounded_public',
@@ -122,21 +153,39 @@ select results_eq(
   array[2::bigint],
   'anon viewport RPC omits private reports'
 );
+select results_eq(
+  $$select location_geojson from public.reports_in_view(41, -73.5, 43.5, -69) where report_id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'$$,
+  array['{"type": "Point", "coordinates": [-71.08, 42.38]}'::jsonb],
+  'anon viewport RPC returns coordinates rounded to two decimals'
+);
+select results_eq(
+  $$select count(*) from public.reports_in_view(42.3749, -71.0601, 42.3751, -71.0599)$$,
+  array[0::bigint],
+  'anon cannot locate a report by shrinking the viewport around its exact position'
+);
+select throws_ok(
+  $$select public.report_location_geojson('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')$$,
+  '42501', null, 'anon cannot read exact report geometry'
+);
+select throws_ok(
+  $$select public.report_public_location_geojson('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')$$,
+  '42501', null, 'anon cannot call the service-only location helper'
+);
 reset role;
 
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
-select lives_ok(
-  $$insert into public.reports (reporter_id, raw_taxon_guess, observed_at, location_mode, location, location_source, host_status, human_confirmed_at)
-    values (auth.uid(), 'own insert', now(), 'point', extensions.st_setsrid(extensions.st_makepoint(-71.1, 42.4), 4326)::extensions.geography, 'manual_pin', 'unknown', now())$$,
-  'owner can insert their report'
+select throws_ok(
+  $$insert into public.reports (reporter_id, raw_taxon_guess, status, ecological_status, urgency, observed_at, location_mode, location, location_source, host_status, human_confirmed_at)
+    values (auth.uid(), 'forged insert', 'verified', 'regulated_invasive', 'priority', now(), 'point', extensions.st_setsrid(extensions.st_makepoint(-71.1, 42.4), 4326)::extensions.geography, 'manual_pin', 'unknown', now())$$,
+  '42501', null, 'authenticated users cannot bypass the submission RPC with a direct insert'
 );
 select throws_ok(
   $$insert into public.reports (reporter_id, raw_taxon_guess, observed_at, location_mode, location, location_source, host_status, human_confirmed_at)
     values ('22222222-2222-4222-8222-222222222222', 'wrong owner', now(), 'point', extensions.st_setsrid(extensions.st_makepoint(-71.1, 42.4), 4326)::extensions.geography, 'manual_pin', 'unknown', now())$$,
   '42501', null, 'owner cannot insert for another user'
 );
-select results_eq('select count(*) from public.reports', array[3::bigint], 'owner selects only their reports');
+select results_eq('select count(*) from public.reports', array[2::bigint], 'owner selects only their reports');
 select throws_ok(
   $$update public.reports set status = 'verified' where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'$$,
   '42501', null, 'owner cannot update report status'
@@ -145,17 +194,17 @@ select throws_ok(
   $$delete from public.reports where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'$$,
   '42501', null, 'owner cannot delete reports directly'
 );
-select lives_ok(
+select throws_ok(
   $$insert into public.report_media (report_id, owner_id, storage_path, mime_type, size_bytes, width, height)
     values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', auth.uid(), '11111111-1111-4111-8111-111111111111/report.jpg', 'image/jpeg', 1024, 100, 100)$$,
-  'owner can insert media for their report'
+  '42501', null, 'authenticated users cannot insert media rows directly'
 );
 select throws_ok(
   $$insert into public.report_media (report_id, owner_id, storage_path, mime_type, size_bytes, width, height)
     values ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', auth.uid(), '11111111-1111-4111-8111-111111111111/wrong.jpg', 'image/jpeg', 1024, 100, 100)$$,
-  '23514', null, 'owner cannot attach media to another report'
+  '42501', null, 'owner cannot attach media to another report'
 );
-select results_eq('select count(*) from public.report_media', array[1::bigint], 'owner selects their media');
+select results_eq('select count(*) from public.report_media', array[0::bigint], 'owner has no directly inserted media');
 select lives_ok(
   $$delete from public.report_media where report_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'$$,
   'owner can delete their report media'
@@ -223,7 +272,7 @@ select lives_ok(
     values ('22222222-2222-4222-8222-222222222222', 'service insert', now(), 'point', extensions.st_setsrid(extensions.st_makepoint(-71.2, 42.5), 4326)::extensions.geography, 'manual_pin', 'unknown', now())$$,
   'service role can insert reports for a user'
 );
-select results_eq('select count(*) from public.reports', array[5::bigint], 'service role can select all reports');
+select results_eq('select count(*) from public.reports', array[4::bigint], 'service role can select all reports');
 select lives_ok(
   $$insert into public.report_media (report_id, owner_id, storage_path, mime_type, size_bytes, width, height)
     values ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', '22222222-2222-4222-8222-222222222222', '22222222-2222-4222-8222-222222222222/service.jpg', 'image/jpeg', 1024, 100, 100)$$,
@@ -354,6 +403,47 @@ select is(
 select ok(
   (select verification_id is null from public.reports where raw_taxon_guess = 'media transactional report'),
   'submission RPC accepts a missing verification id'
+);
+select throws_ok(
+  $$select public.report_location_geojson('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1')$$,
+  '42501', null, 'authenticated users cannot read exact geometry through the service helper'
+);
+select throws_ok(
+  $$select public.submit_sighting_report(
+    jsonb_build_object(
+      'stageId', '12121212-1212-4121-8121-121212121212',
+      'rawTaxonGuess', 'Japanese beetle',
+      'taxon', jsonb_build_object('scientificName', 'Popillia japonica', 'commonName', 'Japanese beetle', 'rank', 'species', 'inaturalistTaxonId', '47208'),
+      'observedAt', (now() - interval '1 hour')::text,
+      'location', jsonb_build_object('mode', 'point', 'latitude', 42.36, 'longitude', -71.06, 'source', 'manual_pin'),
+      'hostStatus', 'unknown',
+      'verificationId', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0'
+    ), null, 'mismatched-verification'
+  )$$,
+  '22023', null, 'submission RPC rejects a verification run for a different taxon'
+);
+select throws_ok(
+  $$select public.submit_sighting_report(
+    jsonb_build_object(
+      'stageId', '13131313-1313-4131-8131-131313131313',
+      'rawTaxonGuess', 'no taxon',
+      'observedAt', (now() - interval '1 hour')::text,
+      'location', jsonb_build_object('mode', 'point', 'latitude', 42.36, 'longitude', -71.06, 'source', 'manual_pin'),
+      'hostStatus', 'unknown',
+      'verificationId', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa0'
+    ), null, 'verification-without-taxon'
+  )$$,
+  '22023', null, 'submission RPC rejects a verification run without a submitted taxon'
+);
+select is(
+  (select scientific_name || '|' || common_name from public.reports where raw_taxon_guess = 'transactional report'),
+  'Agrilus planipennis|Emerald ash borer',
+  'verified submissions take canonical names from the verification run'
+);
+select is(
+  (select receipt->'publicReport'->'location' from first_receipt),
+  '{"mode": "point", "latitude": 42.36, "longitude": -71.06}'::jsonb,
+  'receipt location is coarsened by the database'
 );
 select throws_ok(
   $$select * from public.report_submission_receipts$$,
