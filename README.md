@@ -1,7 +1,5 @@
 # FloraLink
 
-**License: [MIT](LICENSE)** · **Live:** [floralinkmcp.vercel.app](https://floralinkmcp.vercel.app)
-
 FloraLink is a WebMCP-powered biodiversity reporting app. A browsing agent turns a messy field observation into structured ecological data and stages it directly in the live interface. A person reviews the draft, adds evidence, and is the only one who can submit it.
 
 The Massachusetts-focused MVP combines iNaturalist taxonomy, sourced regional authority records (MDAR, DCR, MassWildlife, USDA PLANTS), a Leaflet map, and private photo handling. It preserves uncertainty instead of inventing a species or a precise location.
