@@ -25,3 +25,15 @@ pnpm-debug.log*
 
 # Platform
 .vercel
+
+# Secrets, logs and local agent files
+*.pem
+*.key
+*.p8
+.venv/
+__pycache__/
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
+.codex/
+.playwright-mcp/
