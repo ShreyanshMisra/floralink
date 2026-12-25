@@ -12,5 +12,5 @@ Next.js and Supabase (Postgres with PostGIS). Needs Node 22 and pnpm.
 - Agents may only stage a draft. Never add a tool that submits a report, because a person has to confirm it.
 - WebMCP tools are defined once, in `src/features/webmcp/register-floralink-tools.ts`. The in-app demo uses the same ones.
 - Push database migrations before deploying app code that needs them. Ask before pushing to the live database.
-- Supabase lets `anon` and `authenticated` run new public functions by default. Revoke from both by name, because `revoke ... from public` is not enough.
-- Exact locations must not leave the database. Public reads go through the functions that round them.
+- Treat new functions in the `public` schema as callable by anyone. In the migration that adds one, `revoke execute on function ... from public, anon, authenticated`, then grant what it needs.
+- Exact locations go only to the report's owner. Public reads go through the functions that round them.
